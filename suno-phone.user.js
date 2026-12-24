@@ -1,0 +1,275 @@
+// ==UserScript==
+// @name         Suno simple player
+// @description  A plain, VoiceOver-friendly player on top of suno.com: one song at a time.
+// @version      0.1.0
+// @match        https://suno.com/*
+// @run-at       document-idle
+// @inject-into  content
+// @noframes
+// @updateURL    https://musicmyxtress.github.io/suno-phone/suno-phone.meta.js
+// @downloadURL  https://musicmyxtress.github.io/suno-phone/suno-phone.user.js
+// ==/UserScript==
+
+// Every action here presses one of Suno's own buttons, once, because the person
+// pressed ours. Nothing is automatic, and nothing talks to Suno's servers directly.
+(() => {
+  'use strict';
+  if (document.getElementById('simple-player')) return;
+
+  // ---- Finding songs on Suno's page ----
+
+  const songId = (a) => (a.getAttribute('href').match(/^\/song\/([\w-]+)/) || [])[1];
+  const songLinks = (el) => [...el.querySelectorAll('a[href^="/song/"]')];
+  const label = (el) => el?.getAttribute('aria-label') || '';
+  const text = (el) => (el?.textContent || '').replace(/\s+/g, ' ').trim();
+
+  // A song card is the largest box around a Play button that holds only one song.
+  function findSongs() {
+    const songs = new Map();
+    for (const play of document.body.querySelectorAll('[aria-label^="Play "],[aria-label^="Pause "]')) {
+      if (!play.getClientRects().length) continue;
+      let card = null;
+      for (let el = play.parentElement; el && el !== document.body; el = el.parentElement) {
+        const ids = new Set(songLinks(el).map(songId));
+        if (ids.size > 1) break;
+        if (ids.size === 1) card = el;
+      }
+      if (!card) continue;
+      const link = songLinks(card).find((a) => !a.getAttribute('href').includes('?') && text(a));
+      // "Play playlist" and similar buttons do not carry the song's title.
+      if (!link || !label(play).includes(text(link))) continue;
+      const id = songId(link);
+      if (songs.has(id)) continue;
+      songs.set(id, {
+        id,
+        title: text(link),
+        artist: text([...card.querySelectorAll('a[href^="/@"]')].find((a) => text(a))),
+        card,
+        play,
+        like: [...card.querySelectorAll('button[aria-pressed]')].find((b) => /^(Like|Unlike|Liked)\b/.test(label(b))),
+        comments: card.querySelector('a[href*="show_comments"]'),
+      });
+    }
+    return [...songs.values()];
+  }
+
+  const isPlaying = (song) => label(song?.play).startsWith('Pause');
+  const isLiked = (song) => song?.like?.getAttribute('aria-pressed') === 'true';
+  const describe = (song) => song.title + (song.artist ? `, by ${song.artist}` : '');
+  const openDialog = () =>
+    [...document.querySelectorAll('[role=dialog],[role=alertdialog]')].find((d) => d.getClientRects().length && text(d));
+
+  // ---- The player ----
+
+  const host = document.createElement('div');
+  host.id = 'simple-player';
+  const root = host.attachShadow({ mode: 'open' });
+  root.innerHTML = `
+    <style>
+      :host { all: initial; }
+      * { box-sizing: border-box; font: 600 20px/1.4 system-ui, sans-serif; }
+      [hidden] { display: none !important; }
+      main { position: fixed; inset: 0; z-index: 2147483647; overflow: auto; background: #101014; color: #fff;
+             padding: max(20px, env(safe-area-inset-top)) 16px 40px; display: flex; flex-direction: column; gap: 12px; }
+      h1 { font-size: 26px; margin: 0; } p { margin: 0; font-weight: 400; }
+      button, a { display: block; width: 100%; min-height: 60px; padding: 14px; border: 2px solid #8a8a99; border-radius: 12px;
+                  background: #24242c; color: #fff; text-align: center; text-decoration: none; }
+      button:focus-visible, a:focus-visible, h1:focus-visible { outline: 4px solid #ffd54a; }
+      #return { position: fixed; left: 16px; right: 16px; bottom: 90px; width: auto; z-index: 2147483647; }
+      #status { min-height: 28px; }
+    </style>
+    <main hidden>
+      <h1 tabindex="-1"></h1>
+      <p id="place"></p>
+      <div id="popup" hidden>
+        <p id="popup-text"></p>
+        <button id="popup-show">Go to Suno's pop-up</button>
+        <button id="popup-close">Close Suno's pop-up</button>
+      </div>
+      <button id="play"></button>
+      <button id="next">Next song</button>
+      <button id="previous">Previous song</button>
+      <button id="like"></button>
+      <a id="comments"></a>
+      <p id="status" role="status"></p>
+      <nav aria-label="Suno pages">
+        <a href="/explore">Explore</a>
+        <a href="/discover">Home</a>
+        <a href="/me">Library</a>
+      </nav>
+      <button id="show-suno">Show Suno's own page</button>
+      <button id="report">Copy a page report for Claude</button>
+    </main>
+    <button id="return" hidden>Open simple player</button>`;
+  const $ = (id) => root.getElementById(id);
+  const main = root.querySelector('main');
+  const heading = root.querySelector('h1');
+
+  // Hides Suno's page from the screen and VoiceOver while it keeps running underneath.
+  const hider = document.createElement('style');
+  hider.textContent = 'html.simple-player-on body { visibility: hidden !important; }';
+
+  let songs = [];
+  let current = null;
+  let lastPlayingId = null;
+  let wantsSuno = false; // she chose to see Suno's own page
+  let showPopup = false; // she chose to go to the open pop-up
+  let popupAnnounced = false;
+  let waitingForMore = 0;
+
+  // VoiceOver drops announcements made while the screen is changing, so wait a moment.
+  let sayTimer;
+  function say(message) {
+    clearTimeout(sayTimer);
+    $('status').textContent = '';
+    sayTimer = setTimeout(() => { $('status').textContent = message; }, 700);
+  }
+  const setText = (el, value) => { if (el.textContent !== value) el.textContent = value; };
+
+  function refresh() {
+    if (!host.isConnected) document.documentElement.append(host);
+    if (!hider.isConnected) document.head.append(hider);
+
+    const dialog = openDialog();
+    if (!dialog) { showPopup = false; popupAnnounced = false; }
+
+    songs = findSongs();
+    // Suno rebuilds its page often, so find the same song again by its id.
+    const previousId = current?.id;
+    const found = songs.find((s) => s.id === previousId);
+    if (found) current = found;
+    else if (!current || !current.card.isConnected) current = songs[0] || null;
+
+    // If Suno moves on by itself when a song ends, move with it.
+    const playing = songs.find(isPlaying);
+    if (playing && playing.id !== lastPlayingId && playing.id !== current?.id) {
+      current = playing;
+      say(`Now playing ${describe(playing)}`);
+    } else if (previousId && current && current.id !== previousId) {
+      say(`The song list changed. Now on ${describe(current)}`);
+    }
+    if (playing) lastPlayingId = playing.id;
+
+    if (waitingForMore && songs.length > waitingForMore) {
+      waitingForMore = 0;
+      say('More songs loaded.');
+    }
+
+    // Song pages hold comments and sign-in pages hold forms: leave those to Suno.
+    const available = !!current && !location.pathname.startsWith('/song/');
+    const on = available && !wantsSuno && !(dialog && showPopup);
+    const wasOn = !main.hidden;
+    main.hidden = !on;
+    $('return').hidden = on || !available;
+    document.documentElement.classList.toggle('simple-player-on', on);
+    if (!on) return;
+
+    setText(heading, describe(current));
+    const index = songs.findIndex((s) => s.id === current.id);
+    setText($('place'), `Song ${index + 1} of ${songs.length} loaded`);
+    setText($('play'), isPlaying(current) ? 'Pause' : 'Play');
+    // The label is the state, not a command: "Liked" means it is liked.
+    $('like').hidden = !current.like;
+    setText($('like'), isLiked(current) ? 'Liked' : 'Not liked');
+    $('comments').hidden = !current.comments;
+    if (current.comments) {
+      $('comments').href = current.comments.getAttribute('href');
+      setText($('comments'), `Comments, ${text(current.comments)}`);
+    }
+
+    $('popup').hidden = !dialog;
+    if (dialog) {
+      const words = text(dialog).slice(0, 100);
+      setText($('popup-text'), `Suno opened a pop-up: ${words}`);
+      if (!popupAnnounced) { popupAnnounced = true; say(`Suno opened a pop-up: ${words}`); }
+    }
+    if (!wasOn) setTimeout(() => heading.focus(), 100);
+  }
+
+  function pressPlay(song) {
+    const starting = !isPlaying(song);
+    if (starting) lastPlayingId = song.id;
+    song.play.click();
+    if (!starting) return;
+    setTimeout(() => {
+      refresh();
+      if (current?.id === song.id && !isPlaying(current)) say("Suno hasn't started this song.");
+    }, 6000);
+  }
+
+  function move(step) {
+    refresh();
+    const index = songs.findIndex((s) => s.id === current?.id);
+    const target = songs[index + step];
+    if (!target) {
+      if (step < 0) return say('This is the first song.');
+      waitingForMore = songs.length;
+      songs.at(-1)?.card.scrollIntoView({ block: 'center' });
+      return say('This is the last song loaded. Checking for more.');
+    }
+    const keepPlaying = songs.some(isPlaying);
+    current = target;
+    // Suno loads more songs as its page scrolls, so scroll along underneath.
+    target.card.scrollIntoView({ block: 'center' });
+    if (keepPlaying && !isPlaying(target)) pressPlay(target);
+    refresh();
+    say(describe(target));
+  }
+
+  function toggleLike() {
+    refresh();
+    const song = current;
+    if (!song?.like) return;
+    const before = isLiked(song);
+    song.like.click();
+    setTimeout(() => {
+      refresh();
+      if (current?.id !== song.id) return;
+      if (isLiked(current) !== before) say(isLiked(current) ? 'Liked' : 'Not liked');
+      else if (!openDialog()) say("Suno didn't change the like.");
+    }, 1000);
+  }
+
+  // Names and types of controls only: no typed text, no cookies, no account details.
+  function pageReport() {
+    const lines = [...document.body.querySelectorAll('button,a[href],[role=button],[role=dialog],audio')].slice(0, 400).map((e) =>
+      [e.tagName.toLowerCase(), `label="${label(e)}"`, `text="${text(e).slice(0, 60)}"`,
+        (e.getAttribute('href') || '').split('?')[0], e.getAttribute('aria-pressed') ? `pressed=${e.getAttribute('aria-pressed')}` : '',
+        e.tagName === 'AUDIO' ? `paused=${e.paused} time=${Math.round(e.currentTime)} error=${e.error?.message || 'none'}` : '',
+      ].filter(Boolean).join(' '));
+    return [`page ${location.pathname}`, `songs found ${songs.length}`, navigator.userAgent, ...lines].join('\n');
+  }
+
+  $('play').onclick = () => { refresh(); if (current) { pressPlay(current); setTimeout(refresh, 300); } };
+  $('next').onclick = () => move(1);
+  $('previous').onclick = () => move(-1);
+  $('like').onclick = toggleLike;
+  $('show-suno').onclick = () => { wantsSuno = true; refresh(); };
+  $('return').onclick = () => { wantsSuno = false; showPopup = false; refresh(); };
+  $('popup-show').onclick = () => { showPopup = true; refresh(); };
+  $('popup-close').onclick = () => {
+    const dialog = openDialog();
+    const close = dialog && [...dialog.querySelectorAll('button')].find((b) => /^close$/i.test(label(b) || text(b)));
+    if (close) close.click();
+    else (dialog || document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+    setTimeout(() => {
+      refresh();
+      say(openDialog() ? "The pop-up wouldn't close. Use Go to Suno's pop-up." : 'Pop-up closed.');
+    }, 800);
+  };
+  $('report').onclick = () => navigator.clipboard.writeText(pageReport()).then(
+    () => say('Report copied. Paste it to Claude.'),
+    () => say("The report couldn't be copied."),
+  );
+
+  // Suno's page changes constantly; check at most a few times a second.
+  let queued = false;
+  new MutationObserver(() => {
+    if (queued) return;
+    queued = true;
+    setTimeout(() => { queued = false; refresh(); }, 400);
+  }).observe(document.body, {
+    subtree: true, childList: true, attributes: true, attributeFilter: ['aria-label', 'aria-pressed', 'href', 'role'],
+  });
+  refresh();
+})();
