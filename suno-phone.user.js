@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Suno simple player
 // @description  A plain, VoiceOver-friendly player on top of suno.com: one song at a time.
-// @version      0.5.0
+// @version      0.6.0
 // @match        https://suno.com/*
 // @run-at       document-idle
 // @inject-into  content
@@ -28,7 +28,7 @@
 (() => {
   'use strict';
   if (document.getElementById('simple-player')) return;
-  const VERSION = '0.5.0';
+  const VERSION = '0.6.0';
 
   // ---- Finding songs on Suno's page ----
 
@@ -105,6 +105,43 @@
     return play ? { bar: true, id, title: label(play).replace(/^(Play|Pause) /, ''), artist: '', play } : null;
   }
 
+  // ---- Finding comments on a song page ----
+
+  const commentBox = () => document.body.querySelector('textarea[placeholder="Write a comment"]');
+  const commentCount = () => {
+    const heading = [...document.body.querySelectorAll('h3')].find((h) => /^Comments/.test(text(h)));
+    return heading ? text(heading.querySelector('span')) : '';
+  };
+
+  function findComments() {
+    const found = [];
+    for (const item of document.body.querySelectorAll('li')) {
+      const when = item.querySelector('span[title$="GMT"]');
+      const header = when?.closest('p');
+      const author = header?.querySelector('a[href^="/@"]');
+      if (!author) continue;
+      const words = text([...item.querySelectorAll('p')].find((p) => p !== header));
+      const like = item.querySelector('button[aria-label="Like comment"],button[aria-label="Unlike comment"]');
+      found.push({
+        key: [author.getAttribute('href'), when.title, words].join('|'),
+        heading: [text(author), text(when), text(header.querySelector('button'))].filter(Boolean).join(', '),
+        words: words || 'No text',
+        like,
+        // Suno marks a comment you have not liked as inactive.
+        liked: !!like && (label(like).startsWith('Unlike') || !like.hasAttribute('data-inactive')),
+        likes: text(like),
+        item,
+      });
+    }
+    return found;
+  }
+
+  function moreCommentsButton(comments) {
+    const list = comments[0]?.item.closest('ul');
+    return list && [...list.parentElement.querySelectorAll('button')].find((b) =>
+      !b.closest('li') && /^(show|load|view) more/i.test(text(b)) && list.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }
+
   const isPlaying = (song) => /^(Playbar: )?Pause\b/.test(label(song?.play));
   const isLiked = (song) => song?.like?.getAttribute('aria-pressed') === 'true';
   const describe = (song) => song.title + (song.artist ? `, by ${song.artist}` : '');
@@ -124,8 +161,10 @@
       :host { all: initial; display: block; }
       * { box-sizing: border-box; font: 600 20px/1.4 system-ui, sans-serif; }
       [hidden] { display: none !important; }
-      main { position: fixed; inset: 0; z-index: 2147483647; overflow: auto; background: #101014; color: #fff;
+      .full { position: fixed; inset: 0; z-index: 2147483647; overflow: auto; background: #101014; color: #fff;
              padding: max(20px, env(safe-area-inset-top)) 16px 40px; display: flex; flex-direction: column; gap: 12px; }
+      textarea { width: 100%; min-height: 110px; padding: 12px; border: 2px solid #8a8a99; border-radius: 12px; background: #24242c; color: #fff; }
+      h3 { margin: 12px 0 0; } #comment-list { display: flex; flex-direction: column; gap: 8px; }
       h1 { font-size: 26px; margin: 0; } p { margin: 0; font-weight: 400; }
       button, a { display: block; width: 100%; min-height: 60px; padding: 14px; border: 2px solid #8a8a99; border-radius: 12px;
                   background: #24242c; color: #fff; text-align: center; text-decoration: none; }
@@ -135,7 +174,7 @@
       #bar button { min-height: 52px; padding: 8px; }
       #status { min-height: 28px; }
     </style>
-    <main hidden>
+    <main class="full" hidden>
       <h1 tabindex="-1"></h1>
       <p id="place"></p>
       <div id="popup" hidden>
@@ -162,12 +201,25 @@
       <button id="report">Copy a page report for Claude</button>
       <p>Player version ${VERSION}</p>
     </main>
+    <div id="comments-view" class="full" hidden>
+      <h1 id="comments-title" tabindex="-1"></h1>
+      <button id="comments-play"></button>
+      <button id="comments-back">Back to the song's page</button>
+      <label for="comment-text">Write a comment</label>
+      <textarea id="comment-text" maxlength="500"></textarea>
+      <button id="comment-post">Post comment</button>
+      <p id="comments-status" role="status"></p>
+      <p id="comments-none">No comments yet.</p>
+      <div id="comment-list"></div>
+      <button id="comments-more">Load more comments</button>
+    </div>
     <section id="bar" aria-label="Song controls" hidden>
       <h2 id="bar-title"></h2>
       <button id="bar-play"></button>
       <button id="bar-like"></button>
       <button id="bar-next">Next song</button>
       <button id="bar-previous">Previous song</button>
+      <button id="bar-comments" class="wide"></button>
       <button id="return" class="wide">Open simple player</button>
       <button id="bar-report" class="wide">Copy a page report for Claude</button>
       <p id="bar-status" class="wide" role="status"></p>
@@ -183,6 +235,10 @@
   let songs = [];
   let current = null;
   let barSong = null;
+  // The player's Comments link asks for comments, so go straight to them.
+  let wantsComments = location.search.includes('show_comments=true');
+  let comments = [];
+  let expectedComment = null;
   let lastPlayingId = null;
   let wantsSuno = false; // she chose to see Suno's own page
   let showPopup = false; // she chose to go to the open pop-up
@@ -202,7 +258,10 @@
     clearTimeout(sayTimer);
     $('status').textContent = '';
     $('bar-status').textContent = '';
-    sayTimer = setTimeout(() => { $(main.hidden ? 'bar-status' : 'status').textContent = message; }, 700);
+    $('comments-status').textContent = '';
+    sayTimer = setTimeout(() => {
+      $(!main.hidden ? 'status' : !$('comments-view').hidden ? 'comments-status' : 'bar-status').textContent = message;
+    }, 700);
   }
   const setText = (el, value) => { if (el.textContent !== value) el.textContent = value; };
 
@@ -244,8 +303,9 @@
     const wasOn = !main.hidden;
     main.hidden = !on;
     $('return').hidden = !available;
-    refreshBar(!on && settled);
-    document.documentElement.classList.toggle('simple-player-on', on);
+    const inComments = refreshComments(dialog);
+    refreshBar(!on && !inComments && settled);
+    document.documentElement.classList.toggle('simple-player-on', on || inComments);
     if (!on) return;
 
     setText(heading, describe(current));
@@ -290,7 +350,10 @@
   // The short controls shown above Suno's own page whenever the full player is not showing.
   function refreshBar(wanted) {
     const song = barSong;
-    $('bar').hidden = !wanted || !(song || !$('return').hidden);
+    const canComment = location.pathname.startsWith('/song/') && !!commentBox();
+    $('bar').hidden = !wanted || !(song || canComment || !$('return').hidden);
+    $('bar-comments').hidden = !canComment;
+    if (canComment) setText($('bar-comments'), `Comments, ${commentCount() || 'none yet'}`);
     for (const id of ['bar-title', 'bar-play']) $(id).hidden = !song?.play;
     $('bar-like').hidden = !song?.like;
     $('bar-next').hidden = !song?.next;
@@ -299,6 +362,115 @@
     setText($('bar-title'), describe(song));
     setText($('bar-play'), shown(expectedPlay, song, isPlaying(song)) ? 'Pause' : 'Play');
     setText($('bar-like'), shown(expectedLike, song, isLiked(song)) ? 'Liked' : 'Not liked');
+  }
+
+  // One heading, one paragraph and one button per comment. Existing entries are updated in
+  // place, never rebuilt, so VoiceOver keeps its position while Suno's page changes.
+  const shownComments = new Map();
+  function refreshComments(dialog) {
+    const view = $('comments-view');
+    const wasOpen = !view.hidden;
+    if (!location.pathname.startsWith('/song/')) wantsComments = false;
+    const open = settled && wantsComments && !!commentBox() && !dialog;
+    if (wasOpen && dialog) say(`Suno opened a pop-up: ${text(dialog).slice(0, 100)}`);
+    view.hidden = !open;
+    if (!open) return false;
+
+    const count = commentCount();
+    setText($('comments-title'), `${count ? `${count} comments` : 'Comments'} on ${text(document.body.querySelector('h1')) || 'this song'}`);
+    $('comments-play').hidden = !barSong?.play;
+    if (barSong?.play) setText($('comments-play'), shown(expectedPlay, barSong, isPlaying(barSong)) ? 'Pause' : 'Play');
+
+    comments = findComments();
+    $('comments-none').hidden = comments.length > 0;
+    $('comments-more').hidden = !moreCommentsButton(comments);
+    const keys = new Set(comments.map((c) => c.key));
+    for (const [key, entry] of shownComments) if (!keys.has(key)) { entry.box.remove(); shownComments.delete(key); }
+    let after = null;
+    for (const comment of comments) {
+      let entry = shownComments.get(comment.key);
+      if (!entry) {
+        const box = document.createElement('div');
+        const [title, words, like] = ['h3', 'p', 'button'].map((tag) => box.appendChild(document.createElement(tag)));
+        title.tabIndex = -1;
+        like.onclick = () => likeComment(comment.key);
+        entry = { box, title, words, like };
+        shownComments.set(comment.key, entry);
+        if (after) after.after(box); else $('comment-list').prepend(box);
+      }
+      after = entry.box;
+      setText(entry.title, comment.heading);
+      setText(entry.words, comment.words);
+      entry.like.hidden = !comment.like;
+      const liked = expectedComment?.id === comment.key ? expectedComment.value : comment.liked;
+      setText(entry.like, (liked ? 'Liked' : 'Not liked') + (comment.likes ? `, ${comment.likes} ${comment.likes === '1' ? 'like' : 'likes'}` : ''));
+    }
+    if (!wasOpen) setTimeout(() => $('comments-title').focus(), 100);
+    return true;
+  }
+
+  function likeComment(key) {
+    refresh();
+    const comment = comments.find((c) => c.key === key);
+    if (!comment?.like) return;
+    const mine = (expectedComment = { id: key, value: !comment.liked });
+    comment.like.click();
+    refresh();
+    setTimeout(() => {
+      if (expectedComment !== mine) return;
+      expectedComment = null;
+      refresh();
+      const now = comments.find((c) => c.key === key);
+      if (now && now.liked !== mine.value && !openDialog()) say("Suno didn't accept that.");
+    }, 4000);
+  }
+
+  function loadMoreComments() {
+    refresh();
+    const before = new Set(comments.map((c) => c.key));
+    const button = moreCommentsButton(comments);
+    if (!button) return;
+    button.click();
+    const started = Date.now();
+    const check = setInterval(() => {
+      refresh();
+      const fresh = comments.filter((c) => !before.has(c.key));
+      if (!fresh.length && Date.now() - started < 8000) return;
+      clearInterval(check);
+      if (!fresh.length) return say('No more comments loaded.');
+      say(`${fresh.length} more comments.`);
+      shownComments.get(fresh[0].key)?.title.focus();
+    }, 400);
+  }
+
+  let posting = false;
+  function postComment() {
+    const words = $('comment-text').value.trim();
+    if (!words) return say('Write something first.');
+    if (posting) return say('Still posting.');
+    const box = commentBox();
+    if (!box) return say("Suno's comment box isn't available.");
+    posting = true;
+    const known = new Set(box.closest('section')?.querySelectorAll('button'));
+    // Suno only notices text that arrives the way typing does.
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, words);
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    setTimeout(() => {
+      const buttons = [...(box.closest('section')?.querySelectorAll('header button') || [])];
+      const send = buttons.find((b) => /^(post|send|submit|comment)( comment)?$/i.test(label(b) || text(b)) || (b.type === 'submit' && !known.has(b)));
+      if (send) send.click();
+      else for (const type of ['keydown', 'keyup']) box.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+      const started = Date.now();
+      const check = setInterval(() => {
+        const sent = !commentBox()?.value.trim();
+        if (!sent && Date.now() - started < 6000) return;
+        clearInterval(check);
+        posting = false;
+        if (sent) $('comment-text').value = '';
+        refresh();
+        say(sent ? 'Comment posted.' : "Suno didn't post it. Your words are still here.");
+      }, 300);
+    }, 600);
   }
 
   function skip(direction) {
@@ -385,9 +557,10 @@
 
   // Names and types of controls only: no typed text, no cookies, no account details.
   function pageReport() {
-    const lines = [...document.body.querySelectorAll('h1,h2,h3,button,a[href],[role=button],[role=dialog],audio')].slice(0, 400).map((e) =>
-      [e.tagName.toLowerCase(), `label="${label(e)}"`, `text="${text(e).slice(0, 60)}"`,
-        (e.getAttribute('href') || '').split('?')[0], e.getAttribute('aria-pressed') ? `pressed=${e.getAttribute('aria-pressed')}` : '',
+    const lines = [...document.body.querySelectorAll('h1,h2,h3,button,a[href],[role=button],[role=dialog],[role=menu],[role^=menuitem],[role=slider],[role=switch],[role=tab],[role=combobox],[contenteditable=true],textarea,input,audio')].slice(0, 400).map((e) =>
+      [e.tagName.toLowerCase(), `label="${label(e)}"`, `text="${e.matches('textarea,[contenteditable=true]') ? '' : text(e).slice(0, 60)}"`,
+        (e.getAttribute('href') || '').split('?')[0], ...['role', 'type', 'placeholder', 'aria-pressed', 'aria-checked', 'aria-selected', 'aria-expanded', 'aria-valuenow', 'aria-valuemin', 'aria-valuemax', 'aria-valuetext', 'min', 'max', 'step', 'data-testid']
+          .map((k) => (e.hasAttribute(k) ? `${k}=${e.getAttribute(k).slice(0, 50)}` : '')),
         e.tagName === 'AUDIO' ? `paused=${e.paused} time=${Math.round(e.currentTime)} error=${e.error?.message || 'none'}` : '',
       ].filter(Boolean).join(' '));
     return [`player ${VERSION}`, `page ${location.pathname}`, `songs found ${songs.length}`, navigator.userAgent, ...lines].join('\n');
@@ -401,6 +574,15 @@
   $('like').onclick = () => { refresh(); toggleLike(current); };
   $('bar-play').onclick = () => { refresh(); if (barSong?.play) pressPlay(barSong); };
   $('bar-like').onclick = () => { refresh(); toggleLike(barSong); };
+  $('bar-comments').onclick = () => {
+    wantsComments = true;
+    refresh();
+    if ($('comments-view').hidden) say('Suno has a pop-up open. Close it first.');
+  };
+  $('comments-back').onclick = () => { wantsComments = false; refresh(); setTimeout(() => $('bar-comments').focus(), 100); };
+  $('comments-play').onclick = $('bar-play').onclick;
+  $('comments-more').onclick = loadMoreComments;
+  $('comment-post').onclick = postComment;
   $('bar-next').onclick = () => skip('next');
   $('bar-previous').onclick = () => skip('previous');
   $('show-suno').onclick = () => { wantsSuno = true; refresh(); };
@@ -428,7 +610,7 @@
     queued = true;
     setTimeout(() => { queued = false; refresh(); }, 400);
   }).observe(document.body, {
-    subtree: true, childList: true, attributes: true, attributeFilter: ['aria-label', 'aria-pressed', 'href', 'role'],
+    subtree: true, childList: true, attributes: true, attributeFilter: ['aria-label', 'aria-pressed', 'href', 'role', 'data-inactive'],
   });
   setTimeout(() => { settled = true; refresh(); }, 2500);
   refresh();
