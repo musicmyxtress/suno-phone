@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Suno simple player
 // @description  A plain, VoiceOver-friendly player on top of suno.com: one song at a time.
-// @version      0.6.0
+// @version      0.7.0
 // @match        https://suno.com/*
 // @run-at       document-idle
 // @inject-into  content
@@ -28,7 +28,7 @@
 (() => {
   'use strict';
   if (document.getElementById('simple-player')) return;
-  const VERSION = '0.6.0';
+  const VERSION = '0.7.0';
 
   // ---- Finding songs on Suno's page ----
 
@@ -69,6 +69,8 @@
         play,
         like: [...card.querySelectorAll('button[aria-pressed]')].find((b) => /^(Like|Unlike|Liked)\b/.test(label(b))),
         comments: card.querySelector('a[href*="show_comments"]'),
+        remix: card.querySelector('button[aria-label="Remix"],button[aria-label^="Remix "]'),
+        more: card.querySelector('button[aria-label^="More options"]'),
       });
     }
     // Home has no Like beside its songs, but Suno's playback bar has one for the loaded song.
@@ -82,16 +84,27 @@
     return [...songs.values()];
   }
 
+  // A song page also lists other songs, each with Remix. The page's own one sits between the
+  // song's title and the first section heading; if it is not there, this song has none.
+  function pageRemixButton() {
+    const [title, section] = [document.body.querySelector('h1'), document.body.querySelector('h3')];
+    const after = (a, b) => a && b && a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING;
+    return [...document.body.querySelectorAll('button[aria-label="Remix"]')].find((b) => after(title, b) && after(b, section)) || null;
+  }
+
   // The song in Suno's own playback bar, which is on nearly every page but hard to reach.
   function findBarSong() {
     const all = [...document.body.querySelectorAll('[aria-label^="Playbar: "]')];
     const get = (pattern) => all.find((e) => pattern.test(label(e)));
     const link = all.find((e) => /^Playbar: Title/.test(label(e)) && e.getAttribute('href')?.startsWith('/song/'));
     if (link) {
+      const title = label(link).replace(/^Playbar: Title( for)? ?/, '');
       return {
+        more: [...document.body.querySelectorAll('button[aria-label^="More options for "]')].filter((b) => label(b) === `More options for ${title}`).at(-1),
+        remix: location.pathname === `/song/${songId(link)}` ? pageRemixButton() : null,
         bar: true,
         id: songId(link),
-        title: label(link).replace(/^Playbar: Title( for)? ?/, ''),
+        title,
         artist: text(get(/^Playbar: Artist/)),
         play: get(/^Playbar: (Play|Pause) button/),
         next: get(/^Playbar: Next Song/),
@@ -189,6 +202,8 @@
       <button id="previous-list"></button>
       <button id="like"></button>
       <p id="like-hint">To like this song, play it first.</p>
+      <button id="remix">Remix</button>
+      <button id="more">More options</button>
       <a id="comments"></a>
       <a id="full-list"></a>
       <p id="status" role="status"></p>
@@ -201,6 +216,15 @@
       <button id="report">Copy a page report for Claude</button>
       <p>Player version ${VERSION}</p>
     </main>
+    <div id="menu-view" class="full" hidden>
+      <h1 id="menu-title" tabindex="-1"></h1>
+      <p id="menu-words"></p>
+      <div id="menu-list" style="display:flex;flex-direction:column;gap:12px"></div>
+      <button id="menu-show">Show this in Suno's own page</button>
+      <button id="menu-close">Cancel</button>
+      <button id="menu-report">Copy a page report for Claude</button>
+      <p id="menu-status" role="status"></p>
+    </div>
     <div id="comments-view" class="full" hidden>
       <h1 id="comments-title" tabindex="-1"></h1>
       <button id="comments-play"></button>
@@ -219,6 +243,8 @@
       <button id="bar-like"></button>
       <button id="bar-next">Next song</button>
       <button id="bar-previous">Previous song</button>
+      <button id="bar-remix">Remix</button>
+      <button id="bar-more">More options</button>
       <button id="bar-comments" class="wide"></button>
       <button id="return" class="wide">Open simple player</button>
       <button id="bar-report" class="wide">Copy a page report for Claude</button>
@@ -239,6 +265,7 @@
   let wantsComments = location.search.includes('show_comments=true');
   let comments = [];
   let expectedComment = null;
+  let menu = null; // the Suno menu being shown as plain buttons
   let lastPlayingId = null;
   let wantsSuno = false; // she chose to see Suno's own page
   let showPopup = false; // she chose to go to the open pop-up
@@ -259,8 +286,9 @@
     $('status').textContent = '';
     $('bar-status').textContent = '';
     $('comments-status').textContent = '';
+    $('menu-status').textContent = '';
     sayTimer = setTimeout(() => {
-      $(!main.hidden ? 'status' : !$('comments-view').hidden ? 'comments-status' : 'bar-status').textContent = message;
+      $(!$('menu-view').hidden ? 'menu-status' : !main.hidden ? 'status' : !$('comments-view').hidden ? 'comments-status' : 'bar-status').textContent = message;
     }, 700);
   }
   const setText = (el, value) => { if (el.textContent !== value) el.textContent = value; };
@@ -297,15 +325,17 @@
       if (!main.hidden) say('More songs loaded.');
     }
 
-    // Song pages hold comments and sign-in pages hold forms: leave those to Suno.
-    const available = settled && !!current && !location.pathname.startsWith('/song/');
-    const on = available && !wantsSuno && !(dialog && showPopup);
+    const inMenu = refreshMenu();
+    // Song pages hold comments and Create holds the song form: leave those to Suno.
+    const available = settled && !!current && !/^\/(song|create|sign-in)(\/|$)/.test(location.pathname);
+    const on = !inMenu && available && !wantsSuno && !(dialog && showPopup);
     const wasOn = !main.hidden;
     main.hidden = !on;
     $('return').hidden = !available;
-    const inComments = refreshComments(dialog);
-    refreshBar(!on && !inComments && settled);
-    document.documentElement.classList.toggle('simple-player-on', on || inComments);
+    const inComments = !inMenu && refreshComments(dialog);
+    if (inMenu) $('comments-view').hidden = true;
+    refreshBar(!on && !inComments && !inMenu && settled);
+    document.documentElement.classList.toggle('simple-player-on', on || inComments || inMenu);
     if (!on) return;
 
     setText(heading, describe(current));
@@ -323,6 +353,8 @@
     $('like').hidden = !current.like;
     $('like-hint').hidden = !!current.like;
     setText($('like'), shown(expectedLike, current, isLiked(current)) ? 'Liked' : 'Not liked');
+    $('remix').hidden = !current.remix;
+    $('more').hidden = !current.more;
     $('comments').hidden = !current.comments;
     if (current.comments) {
       $('comments').href = current.comments.getAttribute('href');
@@ -351,13 +383,15 @@
   function refreshBar(wanted) {
     const song = barSong;
     const canComment = location.pathname.startsWith('/song/') && !!commentBox();
-    $('bar').hidden = !wanted || !(song || canComment || !$('return').hidden);
+    $('bar').hidden = !wanted;
     $('bar-comments').hidden = !canComment;
     if (canComment) setText($('bar-comments'), `Comments, ${commentCount() || 'none yet'}`);
     for (const id of ['bar-title', 'bar-play']) $(id).hidden = !song?.play;
     $('bar-like').hidden = !song?.like;
     $('bar-next').hidden = !song?.next;
     $('bar-previous').hidden = !song?.previous;
+    $('bar-remix').hidden = !song?.remix;
+    $('bar-more').hidden = !song?.more;
     if (!song) return;
     setText($('bar-title'), describe(song));
     setText($('bar-play'), shown(expectedPlay, song, isPlaying(song)) ? 'Pause' : 'Play');
@@ -473,6 +507,95 @@
     }, 600);
   }
 
+  // ---- Suno's pop-up menus, as plain buttons ----
+
+  const visible = (el) => el.isConnected && el.getClientRects().length > 0;
+  const layers = () => [...document.body.querySelectorAll('[role=menu],[role=dialog],[role=alertdialog],[role=listbox]')].filter((e) => visible(e) && text(e));
+  const nameOf = (el) => label(el) || text(el);
+  const isOff = (el) => el.disabled || el.getAttribute('aria-disabled') === 'true' || el.hasAttribute('data-disabled');
+
+  function menuItems(layer) {
+    const all = [...layer.querySelectorAll('[role^=menuitem],[role=option],button,a[href]')].filter((e) => visible(e) && nameOf(e) && !/^close$/i.test(nameOf(e)));
+    return all.filter((e) => !all.some((other) => other !== e && other.contains(e)));
+  }
+
+  // Presses one of Suno's buttons, then shows whatever menu or pop-up it opens.
+  function pressForMenu(button, title, whenNothing) {
+    const before = new Set(layers());
+    const added = [];
+    const watcher = new MutationObserver((changes) => changes.forEach((c) => c.addedNodes.forEach((n) => { if (n.nodeType === 1) added.push(n); })));
+    watcher.observe(document.body, { childList: true });
+    const address = location.href;
+    button.click();
+    const started = Date.now();
+    const check = setInterval(() => {
+      // Prefer something Suno calls a menu; otherwise a new layer added over the page.
+      const layer = layers().filter((l) => !before.has(l)).at(-1) || added.find((n) => visible(n) && menuItems(n).length);
+      const moved = location.href !== address;
+      if (!layer && !moved && Date.now() - started < 3000) return;
+      clearInterval(check);
+      watcher.disconnect();
+      if (layer && !moved) {
+        const isNew = menu?.layer !== layer;
+        menu = { layer, title };
+        refresh();
+        if (isNew) setTimeout(() => $('menu-title').focus(), 100);
+        return;
+      }
+      menu = null;
+      refresh();
+      say(moved ? `${title}. Suno opened a new page.` : whenNothing);
+    }, 200);
+  }
+
+  let menuKey = '';
+  function refreshMenu() {
+    if (menu && !visible(menu.layer)) menu = null;
+    $('menu-view').hidden = !menu;
+    if (!menu) { menuKey = ''; return false; }
+    main.hidden = true;
+    const items = menuItems(menu.layer);
+    setText($('menu-title'), `${menu.title}, ${items.length} ${items.length === 1 ? 'choice' : 'choices'}`);
+    const isPopup = /dialog/.test(menu.layer.getAttribute('role') || '');
+    $('menu-words').hidden = !isPopup;
+    if (isPopup) setText($('menu-words'), text(menu.layer.querySelector('h1,h2,h3')));
+    const key = items.map((i) => nameOf(i) + isOff(i)).join('|');
+    if (key === menuKey) return true;
+    menuKey = key;
+    $('menu-list').replaceChildren(...items.map((item, index) => {
+      const button = document.createElement('button');
+      const name = nameOf(item);
+      button.textContent = name + (isOff(item) ? ', unavailable' : '');
+      button.onclick = () => {
+        const now = menu && menuItems(menu.layer)[index];
+        if (!now || nameOf(now) !== name) return say('The menu changed. Try again.');
+        if (isOff(now)) return say(`${name} is unavailable.`);
+        pressForMenu(now, name, `Chose ${name}.`);
+      };
+      return button;
+    }));
+    return true;
+  }
+
+  function closeMenu() {
+    const layer = menu?.layer;
+    if (!layer) return;
+    const close = [...layer.querySelectorAll('button')].find((b) => /^close$/i.test(nameOf(b)));
+    if (close) close.click();
+    else layer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+    setTimeout(() => {
+      const stuck = visible(layer);
+      menu = null;
+      refresh();
+      say(stuck ? "Suno's menu may still be open." : 'Cancelled.');
+    }, 700);
+  }
+
+  function openMenu(song, which) {
+    const name = which === 'remix' ? 'Remix' : 'More options';
+    if (song?.[which]) pressForMenu(song[which], `${name} for ${song.title}`, `Suno didn't open ${name}.`);
+  }
+
   function skip(direction) {
     refresh();
     const before = barSong;
@@ -574,6 +697,12 @@
   $('like').onclick = () => { refresh(); toggleLike(current); };
   $('bar-play').onclick = () => { refresh(); if (barSong?.play) pressPlay(barSong); };
   $('bar-like').onclick = () => { refresh(); toggleLike(barSong); };
+  for (const which of ['remix', 'more']) {
+    $(which).onclick = () => { refresh(); openMenu(current, which); };
+    $(`bar-${which}`).onclick = () => { refresh(); openMenu(barSong, which); };
+  }
+  $('menu-close').onclick = closeMenu;
+  $('menu-show').onclick = () => { menu = null; showPopup = true; if (!location.pathname.startsWith('/song/')) wantsSuno = true; wantsComments = false; refresh(); };
   $('bar-comments').onclick = () => {
     wantsComments = true;
     refresh();
@@ -598,7 +727,7 @@
       say(openDialog() ? "The pop-up wouldn't close. Use Go to Suno's pop-up." : 'Pop-up closed.');
     }, 800);
   };
-  $('report').onclick = $('bar-report').onclick = () => navigator.clipboard.writeText(pageReport()).then(
+  $('report').onclick = $('bar-report').onclick = $('menu-report').onclick = () => navigator.clipboard.writeText(pageReport()).then(
     () => say('Report copied. Paste it to Claude.'),
     () => say("The report couldn't be copied."),
   );
