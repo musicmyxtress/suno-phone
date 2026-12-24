@@ -5,7 +5,7 @@ const require = createRequire('C:/Users/User/Documents/projects/sound-lab/packag
 let pw;
 try { pw = require('playwright'); } catch { pw = require('playwright-core'); }
 const { chromium, devices } = pw;
-const script = readFileSync(new URL('../suno-phone.user.js', import.meta.url), 'utf8');
+const script = readFileSync(new URL('../player.js', import.meta.url), 'utf8');
 const browser = await chromium.launch({ channel: 'chrome', headless: true });
 for (const feed of ['for-you', 'new-from-your-creators', 'editorial-new-albums']) {
   const page = await (await browser.newContext({ ...devices['iPhone 15'] })).newPage();

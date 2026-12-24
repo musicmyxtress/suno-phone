@@ -8,4 +8,4 @@ Unofficial; not affiliated with Suno.
 2. Open [the script](https://musicmyxtress.github.io/suno-phone/suno-phone.user.js) in Safari, then open Userscripts from Safari's page menu and choose to install.
 3. Open [Suno Explore](https://suno.com/explore).
 
-When changing the script, raise `@version` in both `suno-phone.user.js` and `suno-phone.meta.js`. Test with `node tools/test.mjs`.
+The installed script fetches the newest `player.js` each time Suno opens, and falls back to a built-in copy. To change the player, edit `player.js`, raise `VERSION`, run `node build.mjs`, then test with `node tools/test.mjs` and `node tools/test-bar.mjs`.
