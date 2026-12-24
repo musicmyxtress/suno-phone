@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Suno simple player
 // @description  A plain, VoiceOver-friendly player on top of suno.com: one song at a time.
-// @version      0.1.0
+// @version      0.2.0
 // @match        https://suno.com/*
 // @run-at       document-idle
 // @inject-into  content
@@ -26,8 +26,14 @@
   // A song card is the largest box around a Play button that holds only one song.
   function findSongs() {
     const songs = new Map();
-    for (const play of document.body.querySelectorAll('[aria-label^="Play "],[aria-label^="Pause "]')) {
+    let list = '';
+    for (const play of document.body.querySelectorAll('h1,h2,[aria-label^="Play "],[aria-label^="Pause "]')) {
       if (!play.getClientRects().length) continue;
+      // Each list on the page starts with a heading; songs belong to the one above them.
+      if (/^H[12]$/.test(play.tagName)) {
+        if (!play.closest('[role=dialog]')) list = text(play);
+        continue;
+      }
       let card = null;
       for (let el = play.parentElement; el && el !== document.body; el = el.parentElement) {
         const ids = new Set(songLinks(el).map(songId));
@@ -42,6 +48,7 @@
       if (songs.has(id)) continue;
       songs.set(id, {
         id,
+        list,
         title: text(link),
         artist: text([...card.querySelectorAll('a[href^="/@"]')].find((a) => text(a))),
         card,
@@ -89,6 +96,8 @@
       <button id="play"></button>
       <button id="next">Next song</button>
       <button id="previous">Previous song</button>
+      <button id="next-list"></button>
+      <button id="previous-list"></button>
       <button id="like"></button>
       <a id="comments"></a>
       <p id="status" role="status"></p>
@@ -116,6 +125,8 @@
   let showPopup = false; // she chose to go to the open pop-up
   let popupAnnounced = false;
   let waitingForMore = 0;
+  // Suno's lists arrive one by one, so let the page settle before choosing a first song.
+  let settled = false;
 
   // VoiceOver drops announcements made while the screen is changing, so wait a moment.
   let sayTimer;
@@ -137,7 +148,8 @@
     // Suno rebuilds its page often, so find the same song again by its id.
     const previousId = current?.id;
     const found = songs.find((s) => s.id === previousId);
-    if (found) current = found;
+    if (!settled) current = songs[0] || null;
+    else if (found) current = found;
     else if (!current || !current.card.isConnected) current = songs[0] || null;
 
     // If Suno moves on by itself when a song ends, move with it.
@@ -145,7 +157,7 @@
     if (playing && playing.id !== lastPlayingId && playing.id !== current?.id) {
       current = playing;
       say(`Now playing ${describe(playing)}`);
-    } else if (previousId && current && current.id !== previousId) {
+    } else if (settled && previousId && current && current.id !== previousId) {
       say(`The song list changed. Now on ${describe(current)}`);
     }
     if (playing) lastPlayingId = playing.id;
@@ -156,7 +168,7 @@
     }
 
     // Song pages hold comments and sign-in pages hold forms: leave those to Suno.
-    const available = !!current && !location.pathname.startsWith('/song/');
+    const available = settled && !!current && !location.pathname.startsWith('/song/');
     const on = available && !wantsSuno && !(dialog && showPopup);
     const wasOn = !main.hidden;
     main.hidden = !on;
@@ -165,8 +177,15 @@
     if (!on) return;
 
     setText(heading, describe(current));
-    const index = songs.findIndex((s) => s.id === current.id);
-    setText($('place'), `Song ${index + 1} of ${songs.length} loaded`);
+    const inList = songs.filter((s) => s.list === current.list);
+    const index = inList.findIndex((s) => s.id === current.id);
+    setText($('place'), `Song ${index + 1} of ${inList.length}${current.list ? ` in ${current.list}` : ' loaded'}`);
+    const lists = listNames();
+    for (const [id, step, word] of [['next-list', 1, 'Next'], ['previous-list', -1, 'Previous']]) {
+      const name = lists[lists.indexOf(current.list) + step];
+      $(id).hidden = !name;
+      setText($(id), `${word} list: ${name}`);
+    }
     setText($('play'), isPlaying(current) ? 'Pause' : 'Play');
     // The label is the state, not a command: "Liked" means it is liked.
     $('like').hidden = !current.like;
@@ -185,6 +204,8 @@
     }
     if (!wasOn) setTimeout(() => heading.focus(), 100);
   }
+
+  const listNames = () => [...new Set(songs.map((s) => s.list))];
 
   function pressPlay(song) {
     const starting = !isPlaying(song);
@@ -207,13 +228,26 @@
       songs.at(-1)?.card.scrollIntoView({ block: 'center' });
       return say('This is the last song loaded. Checking for more.');
     }
+    goTo(target);
+  }
+
+  function moveList(step) {
+    refresh();
+    const lists = listNames();
+    const name = lists[lists.indexOf(current?.list) + step];
+    if (!name) return say(step > 0 ? 'This is the last list.' : 'This is the first list.');
+    goTo(songs.find((s) => s.list === name));
+  }
+
+  function goTo(target) {
+    const newList = target.list !== current?.list;
     const keepPlaying = songs.some(isPlaying);
     current = target;
     // Suno loads more songs as its page scrolls, so scroll along underneath.
     target.card.scrollIntoView({ block: 'center' });
     if (keepPlaying && !isPlaying(target)) pressPlay(target);
     refresh();
-    say(describe(target));
+    say((newList && target.list ? `${target.list}. ` : '') + describe(target));
   }
 
   function toggleLike() {
@@ -243,6 +277,8 @@
   $('play').onclick = () => { refresh(); if (current) { pressPlay(current); setTimeout(refresh, 300); } };
   $('next').onclick = () => move(1);
   $('previous').onclick = () => move(-1);
+  $('next-list').onclick = () => moveList(1);
+  $('previous-list').onclick = () => moveList(-1);
   $('like').onclick = toggleLike;
   $('show-suno').onclick = () => { wantsSuno = true; refresh(); };
   $('return').onclick = () => { wantsSuno = false; showPopup = false; refresh(); };
@@ -271,5 +307,6 @@
   }).observe(document.body, {
     subtree: true, childList: true, attributes: true, attributeFilter: ['aria-label', 'aria-pressed', 'href', 'role'],
   });
+  setTimeout(() => { settled = true; refresh(); }, 2500);
   refresh();
 })();

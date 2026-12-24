@@ -22,7 +22,7 @@ for (const device of ['iPhone 15', 'Desktop Chrome']) for (const [name, url] of 
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(7000);
     await page.evaluate(script);
-    await page.waitForTimeout(1500);
+    await page.waitForTimeout(4500);
     const ui = () => page.evaluate(() => {
       const r = document.getElementById('simple-player').shadowRoot;
       const t = (id) => { const e = r.getElementById(id); return e.hidden ? null : e.textContent; };
@@ -40,13 +40,19 @@ for (const device of ['iPhone 15', 'Desktop Chrome']) for (const [name, url] of 
     // What a screen reader is offered: only our controls should be left.
     const tree = await page.locator('html').ariaSnapshot();
     const buttons = tree.split('\n').filter((l) => /- (button|link)/.test(l));
-    check('only our controls are readable', buttons.length <= 14, `${buttons.length}\n${buttons.join('\n')}`);
+    check('only our controls are readable', buttons.length <= 16, `${buttons.length}\n${buttons.join('\n')}`);
     if (s.popup) { s = await press('popup-close', 2000); check('pop-up closes', !s.popup, s.status); }
     const first = s.title;
     s = await press('next'); check('next moves', s.title !== first, `${s.title} | said: ${s.status}`);
     check('next speaks the song', s.status === s.title);
     s = await press('previous'); check('previous returns', s.title === first, s.title);
     s = await press('previous'); check('first song is announced', /first song/.test(s.status), s.status);
+    if (name !== 'playlist') {
+      const place = s.place;
+      check('names the list', / in \S/.test(place), place);
+      s = await press('next-list'); check('next list moves and is spoken', s.place !== place && s.status.endsWith(s.title) && s.status !== s.title, `${s.place} | said: ${s.status}`);
+      s = await press('previous-list'); check('previous list returns', s.place === place, s.place);
+    } else console.log('playlist place:', s.place);
     if (device === 'Desktop Chrome') {
       s = await press('play', 6000); check('play makes sound', s.sounding && s.play === 'Pause', JSON.stringify(s));
       const t = s.title;

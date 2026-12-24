@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Suno simple player
 // @description  A plain, VoiceOver-friendly player on top of suno.com: one song at a time.
-// @version      0.1.0
+// @version      0.2.0
 // @match        https://suno.com/*
 // @run-at       document-idle
 // @inject-into  content
