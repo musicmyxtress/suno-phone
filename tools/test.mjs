@@ -78,6 +78,8 @@ for (const device of ['iPhone 15', 'Desktop Chrome']) for (const [name, url] of 
     }
     if (device === 'Desktop Chrome') {
       s = await press('play', 6000); check('play makes sound', s.sounding && s.play === 'Pause', JSON.stringify(s));
+      check('like is offered once playing', !!s.like, String(s.like));
+      console.log('playbar:', (await page.evaluate(() => [...document.querySelectorAll('[aria-label^="Playbar"]')].map((e) => e.getAttribute('aria-label') + ' pressed=' + e.getAttribute('aria-pressed')))).join(' | '));
       const t = s.title;
       s = await press('next', 6000); check('next keeps playing', s.sounding && s.title !== t && s.play === 'Pause', s.title);
       s = await press('play', 1500); check('pause stops sound', !s.sounding && s.play === 'Play');

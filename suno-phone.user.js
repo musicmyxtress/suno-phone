@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Suno simple player
 // @description  A plain, VoiceOver-friendly player on top of suno.com: one song at a time.
-// @version      0.3.0
+// @version      0.4.0
 // @match        https://suno.com/*
 // @run-at       document-idle
 // @inject-into  content
@@ -57,6 +57,14 @@
         comments: card.querySelector('a[href*="show_comments"]'),
       });
     }
+    // Home has no Like beside its songs, but Suno's playback bar has one for the loaded song.
+    const barLink = document.body.querySelector('a[aria-label^="Playbar: Title"][href^="/song/"]');
+    const loaded = barLink && songs.get(songId(barLink));
+    if (loaded) {
+      loaded.like ||= [...document.body.querySelectorAll('button[aria-label^="Playbar: "][aria-pressed]')]
+        .find((b) => /^Playbar: (Like|Unlike|Liked)\b/.test(label(b)));
+      loaded.comments ||= document.body.querySelector('a[aria-label="Playbar: Comment"]');
+    }
     return [...songs.values()];
   }
 
@@ -65,7 +73,7 @@
   const describe = (song) => song.title + (song.artist ? `, by ${song.artist}` : '');
   // A list's heading or its "See all" link leads to the full list.
   const fullListLink = (name) =>
-    name && [...document.body.querySelectorAll('a[href^="/playlist/"]')].find((a) => [name, `See all ${name}`].includes(text(a)));
+    name && [...document.body.querySelectorAll('a[href*="/playlist/"],a[href*="explore/feed/"]')].find((a) => [name, `See all ${name}`].includes(text(a)));
   const openDialog = () =>
     [...document.querySelectorAll('[role=dialog],[role=alertdialog]')].find((d) => d.getClientRects().length && text(d));
 
@@ -102,6 +110,7 @@
       <button id="next-list"></button>
       <button id="previous-list"></button>
       <button id="like"></button>
+      <p id="like-hint">To like this song, play it first.</p>
       <a id="comments"></a>
       <a id="full-list"></a>
       <p id="status" role="status"></p>
@@ -198,17 +207,20 @@
     setText($('play'), shown(expectedPlay, current, isPlaying(current)) ? 'Pause' : 'Play');
     // The label is the state, not a command: "Liked" means it is liked.
     $('like').hidden = !current.like;
+    $('like-hint').hidden = !!current.like;
     setText($('like'), shown(expectedLike, current, isLiked(current)) ? 'Liked' : 'Not liked');
     $('comments').hidden = !current.comments;
     if (current.comments) {
       $('comments').href = current.comments.getAttribute('href');
-      setText($('comments'), `Comments, ${text(current.comments)}`);
+      const count = text(current.comments);
+      setText($('comments'), count ? `Comments, ${count}` : 'Comments');
     }
 
     const fullList = fullListLink(current.list);
-    $('full-list').hidden = !fullList || fullList.getAttribute('href') === location.pathname;
+    const fullPath = fullList && new URL(fullList.href).pathname;
+    $('full-list').hidden = !fullList || fullPath === location.pathname;
     if (fullList) {
-      $('full-list').href = fullList.getAttribute('href');
+      $('full-list').href = fullPath;
       setText($('full-list'), `Open full list: ${current.list}`);
     }
 
