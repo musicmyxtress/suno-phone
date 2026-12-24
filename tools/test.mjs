@@ -53,6 +53,29 @@ for (const device of ['iPhone 15', 'Desktop Chrome']) for (const [name, url] of 
       s = await press('next-list'); check('next list moves and is spoken', s.place !== place && s.status.endsWith(s.title) && s.status !== s.title, `${s.place} | said: ${s.status}`);
       s = await press('previous-list'); check('previous list returns', s.place === place, s.place);
     } else console.log('playlist place:', s.place);
+    const full = await page.evaluate(() => { const a = document.getElementById('simple-player').shadowRoot.getElementById('full-list'); return a.hidden ? null : a.textContent + ' ' + a.getAttribute('href'); });
+    check('full list link', name === 'playlist' ? !full : /^Open full list: .+ \/playlist\//.test(full || ''), String(full));
+    if (s.like) {
+      // Stand-in for Suno's answer, so the test never likes anything: accept slowly, then refuse.
+      const fake = (accept) => page.evaluate((accept) => {
+        window.fakeLike = accept;
+        if (window.fakeReady) return;
+        window.fakeReady = true;
+        window.addEventListener('click', (e) => {
+          const b = e.target.closest?.('button[aria-pressed]');
+          if (!b || !/^Like\b/.test(b.getAttribute('aria-label') || '')) return;
+          e.stopImmediatePropagation(); e.preventDefault();
+          if (window.fakeLike) setTimeout(() => b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true')), 1500);
+        }, true);
+      }, accept);
+      await fake(true);
+      s = await press('like', 50); check('like changes at once', s.like === 'Liked', s.like);
+      s = await press('previous', 5500); check('like stays once accepted', s.like === 'Liked', s.like);
+      await fake(false);
+      s = await press('like', 50); check('unlike changes at once', s.like === 'Not liked', s.like);
+      await page.waitForTimeout(5500); s = await ui();
+      check('refusal is undone and spoken', s.like === 'Liked' && /didn't accept/.test(s.status), s.status);
+    }
     if (device === 'Desktop Chrome') {
       s = await press('play', 6000); check('play makes sound', s.sounding && s.play === 'Pause', JSON.stringify(s));
       const t = s.title;

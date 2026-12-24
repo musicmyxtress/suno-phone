@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Suno simple player
 // @description  A plain, VoiceOver-friendly player on top of suno.com: one song at a time.
-// @version      0.2.0
+// @version      0.3.0
 // @match        https://suno.com/*
 // @run-at       document-idle
 // @inject-into  content
@@ -63,6 +63,9 @@
   const isPlaying = (song) => label(song?.play).startsWith('Pause');
   const isLiked = (song) => song?.like?.getAttribute('aria-pressed') === 'true';
   const describe = (song) => song.title + (song.artist ? `, by ${song.artist}` : '');
+  // A list's heading or its "See all" link leads to the full list.
+  const fullListLink = (name) =>
+    name && [...document.body.querySelectorAll('a[href^="/playlist/"]')].find((a) => [name, `See all ${name}`].includes(text(a)));
   const openDialog = () =>
     [...document.querySelectorAll('[role=dialog],[role=alertdialog]')].find((d) => d.getClientRects().length && text(d));
 
@@ -100,6 +103,7 @@
       <button id="previous-list"></button>
       <button id="like"></button>
       <a id="comments"></a>
+      <a id="full-list"></a>
       <p id="status" role="status"></p>
       <nav aria-label="Suno pages">
         <a href="/explore">Explore</a>
@@ -125,6 +129,11 @@
   let showPopup = false; // she chose to go to the open pop-up
   let popupAnnounced = false;
   let waitingForMore = 0;
+  // VoiceOver re-reads a button the instant it is pressed, before Suno has answered. So show
+  // the expected state straight away, then check it against Suno and say so if it was refused.
+  let expectedPlay = null;
+  let expectedLike = null;
+  const shown = (expected, song, actual) => (expected?.id === song.id ? expected.value : actual);
   // Suno's lists arrive one by one, so let the page settle before choosing a first song.
   let settled = false;
 
@@ -186,14 +195,21 @@
       $(id).hidden = !name;
       setText($(id), `${word} list: ${name}`);
     }
-    setText($('play'), isPlaying(current) ? 'Pause' : 'Play');
+    setText($('play'), shown(expectedPlay, current, isPlaying(current)) ? 'Pause' : 'Play');
     // The label is the state, not a command: "Liked" means it is liked.
     $('like').hidden = !current.like;
-    setText($('like'), isLiked(current) ? 'Liked' : 'Not liked');
+    setText($('like'), shown(expectedLike, current, isLiked(current)) ? 'Liked' : 'Not liked');
     $('comments').hidden = !current.comments;
     if (current.comments) {
       $('comments').href = current.comments.getAttribute('href');
       setText($('comments'), `Comments, ${text(current.comments)}`);
+    }
+
+    const fullList = fullListLink(current.list);
+    $('full-list').hidden = !fullList || fullList.getAttribute('href') === location.pathname;
+    if (fullList) {
+      $('full-list').href = fullList.getAttribute('href');
+      setText($('full-list'), `Open full list: ${current.list}`);
     }
 
     $('popup').hidden = !dialog;
@@ -210,11 +226,14 @@
   function pressPlay(song) {
     const starting = !isPlaying(song);
     if (starting) lastPlayingId = song.id;
+    const mine = (expectedPlay = { id: song.id, value: starting });
     song.play.click();
-    if (!starting) return;
+    refresh();
     setTimeout(() => {
+      if (expectedPlay !== mine) return;
+      expectedPlay = null;
       refresh();
-      if (current?.id === song.id && !isPlaying(current)) say("Suno hasn't started this song.");
+      if (starting && current?.id === song.id && !isPlaying(current)) say("Suno hasn't started this song.");
     }, 6000);
   }
 
@@ -254,14 +273,17 @@
     refresh();
     const song = current;
     if (!song?.like) return;
-    const before = isLiked(song);
+    const mine = (expectedLike = { id: song.id, value: !shown(expectedLike, song, isLiked(song)) });
     song.like.click();
+    refresh();
     setTimeout(() => {
+      if (expectedLike !== mine) return;
+      expectedLike = null;
       refresh();
-      if (current?.id !== song.id) return;
-      if (isLiked(current) !== before) say(isLiked(current) ? 'Liked' : 'Not liked');
-      else if (!openDialog()) say("Suno didn't change the like.");
-    }, 1000);
+      if (current?.id === song.id && isLiked(current) !== mine.value && !openDialog()) {
+        say(`Suno didn't accept that. ${isLiked(current) ? 'Liked' : 'Not liked'}.`);
+      }
+    }, 4000);
   }
 
   // Names and types of controls only: no typed text, no cookies, no account details.
@@ -274,7 +296,7 @@
     return [`page ${location.pathname}`, `songs found ${songs.length}`, navigator.userAgent, ...lines].join('\n');
   }
 
-  $('play').onclick = () => { refresh(); if (current) { pressPlay(current); setTimeout(refresh, 300); } };
+  $('play').onclick = () => { refresh(); if (current) pressPlay(current); };
   $('next').onclick = () => move(1);
   $('previous').onclick = () => move(-1);
   $('next-list').onclick = () => moveList(1);
