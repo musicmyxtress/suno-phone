@@ -1,0 +1,57 @@
+<!doctype html><title>Create</title>
+<!-- A working stand-in for Suno's signed-in Create page, built from its control names:
+     React inputs, a Lexical lyrics editor, and a sheet that closes when touched outside. -->
+<script type="importmap">{"imports":{"react":"https://esm.sh/react@19.1.0","react-dom/client":"https://esm.sh/react-dom@19.1.0/client?external=react","lexical":"https://esm.sh/lexical@0.33.1","@lexical/plain-text":"https://esm.sh/@lexical/plain-text@0.33.1?external=lexical"}}</script>
+<body><div id="app"></div>
+<script type="module">
+import { createElement as h, useState, useEffect, useRef } from 'react';
+import { createRoot } from 'react-dom/client';
+import { createEditor, $getRoot } from 'lexical';
+import { registerPlainText } from '@lexical/plain-text';
+window.made = [];
+window.sheetClosed = 0;
+function Lyrics({ onText }) {
+  const ref = useRef();
+  useEffect(() => {
+    const editor = createEditor({ onError: (e) => { throw e; } });
+    editor.setRootElement(ref.current);
+    registerPlainText(editor);
+    editor.registerUpdateListener(({ editorState }) => editorState.read(() => onText($getRoot().getTextContent())));
+  }, []);
+  return h('div', { ref, contentEditable: true, suppressContentEditableWarning: true, role: 'textbox', 'aria-label': 'Lyrics editor' });
+}
+function App() {
+  const [f, setF] = useState({ title: '', styles: '', exclude: '', w: 50, i: 50, v: 0, voice: '', tab: 'Simple', model: 'v6.1', menu: false, lyrics: '' });
+  const [clips, setClips] = useState([{ id: 'old-1', title: 'Old song', time: '3:00' }]);
+  const [open, setOpen] = useState(true);
+  const sheet = useRef();
+  const put = (k, v) => setF((o) => ({ ...o, [k]: v }));
+  const typed = (k) => (e) => put(k, e.target.value);
+  useEffect(() => {
+    const outside = (e) => { if (!sheet.current?.contains(e.target)) { window.sheetClosed++; setOpen(false); } };
+    for (const t of ['pointerdown', 'click', 'focusin']) document.addEventListener(t, outside, true);
+  }, []);
+  const create = () => {
+    window.made.push({ ...f });
+    setTimeout(() => setClips((c) => [{ id: 'new-1', title: f.title, time: '' }, ...c]), 800);
+    setTimeout(() => setClips((c) => c.map((x) => (x.id === 'new-1' ? { ...x, time: '2:30' } : x))), 5000);
+  };
+  const range = (name, k, max) => h('input', { type: 'range', 'aria-label': name, min: 0, max, step: 1, value: f[k], 'aria-valuenow': f[k], onChange: (e) => put(k, Number(e.target.value)) });
+  return h('div', null,
+    clips.map((c) => h('div', { key: c.id }, h('div', { role: 'button', 'aria-label': `Play ${c.title}${c.time ? ', ' + c.time : ''}` }, 'x'), h('a', { href: '/song/' + c.id }, c.title))),
+    open && h('div', { ref: sheet, role: 'dialog', style: { position: 'fixed', bottom: 0 } },
+      ['Songs', 'Speech'].map((t) => h('button', { key: t, role: 'tab', 'aria-selected': t === 'Songs' }, t)),
+      ['Simple', 'Advanced'].map((t) => h('button', { key: t, role: 'tab', 'aria-selected': f.tab === t, onClick: () => put('tab', t) }, t)),
+      f.tab === 'Advanced' && h('div', null,
+        h('button', { 'aria-label': f.model + ' Model', onClick: () => put('menu', true) }, f.model),
+        f.menu && h('div', { role: 'menu' }, ['v6.1', 'v6.1-wild'].map((m) => h('div', { key: m, role: 'menuitem', onClick: () => setF((o) => ({ ...o, model: m, menu: false })) }, m))),
+        h(Lyrics, { onText: (t) => put('lyrics', t) }),
+        h('textarea', { 'aria-label': 'Styles', value: f.styles, onChange: typed('styles') }),
+        h('input', { placeholder: 'Exclude styles', value: f.exclude, onChange: typed('exclude') }),
+        ['Male', 'Female'].map((v) => h('button', { key: v, 'aria-pressed': f.voice === v, onClick: () => put('voice', f.voice === v ? '' : v) }, v)),
+        range('Weirdness', 'w', 100), range('Style Influence', 'i', 100), range('Variety', 'v', 4),
+        h('input', { placeholder: 'Song Title (Optional)', value: f.title, onChange: typed('title') })),
+      h('button', { 'aria-label': 'Create song', disabled: !f.styles && !f.lyrics, onClick: create }, 'Create')));
+}
+createRoot(document.getElementById('app')).render(h(App));
+</script></body>
