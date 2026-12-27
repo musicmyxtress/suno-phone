@@ -10,9 +10,10 @@ const player = readFileSync(new URL('../player.js', import.meta.url), 'utf8');
 const browser = await chromium.launch({ channel: 'chrome', headless: true });
 let failures = 0;
 const check = (name, ok, detail = '') => { if (!ok) failures++; console.log(`${ok ? 'PASS' : 'FAIL'} ${name} ${detail}`); };
-const open = async (path, device = 'iPhone 15') => {
+const open = async (path, device = 'iPhone 15', first) => {
   const page = await (await browser.newContext({ ...devices[device] })).newPage();
   page.asked = [];
+  if (first) await page.addInitScript(first);
   page.on('request', (r) => { if (r.isNavigationRequest()) page.asked.push(new URL(r.url()).pathname); });
   await page.goto('https://suno.com' + path, { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(7000);
@@ -37,18 +38,36 @@ try {
   await p(page, 'genre').fill('ambient'); await p(page, 'genre-go').click(); await page.waitForTimeout(5000);
   check('the button opens the style once', page.asked.filter((a) => a === '/style/ambient').length === 1, page.asked.join(', '));
   await page.close();
-  page = await open('/music-library/genres/bluegrass', 'Desktop Chrome');
+  page = await open('/music-library/genres');
+  await page.locator('a[href="/music-library/genres/ambient"]').first().evaluate((a) => a.click()); await page.waitForTimeout(5000);
+  check('choosing a genre opens its full songs', page.asked.includes('/style/ambient') && !page.asked.includes('/music-library/genres/ambient'));
+  await page.close();
+  // Like an iPhone, refuse sound unless it starts during a press.
+  page = await open('/music-library/genres/bluegrass', 'iPhone 15', () => {
+    if (top === window) {
+      window.addEventListener('click', () => { window.pressing = true; setTimeout(() => { window.pressing = false; }, 0); }, true);
+      return;
+    }
+    // Every frame, whatever its address: a frame looked at early keeps its first window.
+    if (window.guarded) return;
+    window.guarded = true;
+    const real = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () { let ok = false; try { ok = top.pressing; } catch { /* another site */ } return ok ? real.call(this) : Promise.reject(new DOMException('blocked', 'NotAllowedError')); };
+  });
   check('player works on a genre page', /Bluegrass/.test(await get(page, 'place')), await get(page, 'place'));
-  // These pages play sound without an audio element, so go by what Suno's button reports.
-  const pressed = () => page.evaluate(() => [...document.querySelectorAll('button[aria-label^="Play "],button[aria-label^="Pause "]')].filter((b) => b.getAttribute('aria-pressed') === 'true' || /^Pause/.test(b.getAttribute('aria-label'))).map((b) => b.getAttribute('aria-label')));
-  await p(page, 'play').click(); await page.waitForTimeout(7500);
-  let on = await pressed();
-  check('a genre page song plays', on.length === 1 && (await get(page, 'play')) === 'Pause' && !/hasn't/.test(await get(page, 'status')), on.join());
-  await p(page, 'next').click(); await page.waitForTimeout(7500);
-  const after = await pressed();
-  check('next keeps playing there', after.length === 1 && after[0] !== on[0], after.join());
+  check('offers the full songs', /Open full songs: bluegrass$/.test(await get(page, 'full-list')), await get(page, 'full-list'));
+  // Real sound: the framed audio is moving forward.
+  const sounding = async () => {
+    const at = () => page.evaluate(() => { const a = document.querySelector('iframe[src^="/embed/"]')?.contentDocument.querySelector('audio'); return a && !a.paused ? a.currentTime : -1; });
+    const first = await at(); await page.waitForTimeout(700); const second = await at();
+    return first >= 0 && second > first;
+  };
+  await p(page, 'play').click(); await page.waitForTimeout(9000);
+  check('blocked sample is reported honestly', !(await sounding()) && (await get(page, 'play')) === 'Play' && /Press Play again/.test(await get(page, 'status')), await get(page, 'status'));
+  await p(page, 'play').click(); await page.waitForTimeout(2500);
+  check('second press makes sound', (await sounding()) && (await get(page, 'play')) === 'Pause', await get(page, 'play'));
   await p(page, 'play').click(); await page.waitForTimeout(1500);
-  check('pause works there', (await pressed()).length === 0 && (await get(page, 'play')) === 'Play');
+  check('pause stops the sound', !(await sounding()) && (await get(page, 'play')) === 'Play');
 } catch (e) { check('ran to the end', false, e.message.split('\n').slice(0, 5).join(' / ')); }
 await browser.close();
 console.log(`${failures} failures`);

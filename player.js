@@ -3,7 +3,7 @@
 (() => {
   'use strict';
   if (document.getElementById('simple-player')) return;
-  const VERSION = '0.9.0';
+  const VERSION = '0.9.1';
 
   // ---- Finding songs on Suno's page ----
 
@@ -131,13 +131,26 @@
       !b.closest('li') && /^(show|load|view) more/i.test(text(b)) && list.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
   }
 
-  // Most pages rename Play to Pause; the public genre pages mark it as pressed instead.
-  const isPlaying = (song) => /^(Playbar: )?Pause\b/.test(label(song?.play)) || song?.play?.getAttribute('aria-pressed') === 'true';
+  // Suno's public genre pages play short samples in a small framed player. iPhones refuse to
+  // let it start by itself, though Suno's button then claims to be playing, so ask the frame.
+  function sampleFor(song) {
+    const frame = song && document.body.querySelector(`iframe[src^="/embed/${song.id}"]`);
+    const inside = frame?.contentDocument;
+    const audio = inside?.querySelector('audio');
+    return audio ? { audio, button: inside.querySelector('button') } : null;
+  }
+  const isPlaying = (song) => {
+    if (/^(Playbar: )?Pause\b/.test(label(song?.play))) return true;
+    const sample = song?.play?.hasAttribute('aria-pressed') && sampleFor(song);
+    return !!sample && !sample.audio.paused;
+  };
   const isLiked = (song) => song?.like?.getAttribute('aria-pressed') === 'true';
   const describe = (song) => song.title + (song.artist ? `, by ${song.artist}` : '');
   // A list's heading or its "See all" link leads to the full list.
   const fullListLink = (name) =>
     name && [...document.body.querySelectorAll('a[href*="/playlist/"],a[href*="explore/feed/"]')].find((a) => [name, `See all ${name}`].includes(text(a)));
+  const stylePath = (name) => `/style/${encodeURIComponent(name)}`;
+  const genreName = (name) => name.replace(/\s+(music|songs)$/i, '').toLowerCase();
   const openDialog = () =>
     [...document.querySelectorAll('[role=dialog],[role=alertdialog]')].find((d) => d.getClientRects().length && text(d));
 
@@ -407,6 +420,12 @@
     const fullList = fullListLink(current.list);
     const fullPath = fullList && new URL(fullList.href).pathname;
     $('full-list').hidden = !fullList || fullPath === location.pathname;
+    if (/^\/music-library\/genres\/./.test(location.pathname)) {
+      const genre = genreName(text(document.body.querySelector('h1')));
+      $('full-list').hidden = false;
+      $('full-list').href = stylePath(genre);
+      setText($('full-list'), `These are short samples. Open full songs: ${genre}`);
+    }
     if (fullList) {
       $('full-list').href = fullPath;
       setText($('full-list'), `Open full list: ${current.list}`);
@@ -905,14 +924,34 @@
     const starting = !isPlaying(song);
     if (starting) lastPlayingId = song.id;
     const mine = (expectedPlay = { id: song.id, value: starting });
-    song.play.click();
+    const sample = sampleFor(song);
+    if (sample?.button) sample.button.click();
+    else song.play.click();
     refresh();
+    if (!sample && song.play.hasAttribute('aria-pressed')) return waitForSample(song, mine);
     setTimeout(() => {
       if (expectedPlay !== mine) return;
       expectedPlay = null;
       refresh();
       if (starting && latest(song) && !isPlaying(latest(song))) say("Suno hasn't started this song.");
     }, 6000);
+  }
+
+  function waitForSample(song, mine) {
+    const started = Date.now();
+    const check = setInterval(() => {
+      if (expectedPlay !== mine) return clearInterval(check);
+      const sample = sampleFor(song);
+      const loaded = sample?.button && sample.audio.readyState > 0;
+      if (sample && !sample.audio.paused) { clearInterval(check); expectedPlay = null; return refresh(); }
+      // Give it a moment to start by itself before asking for another press.
+      mine.loadedAt ||= loaded ? Date.now() : 0;
+      if (Date.now() - started < 10000 && !(mine.loadedAt && Date.now() - mine.loadedAt > 1000)) return;
+      clearInterval(check);
+      expectedPlay = null;
+      refresh();
+      if (current?.id === song.id) say(loaded ? 'The sample is ready. Press Play again to hear it.' : "Suno hasn't started this song.");
+    }, 250);
   }
 
   function move(step) {
@@ -1004,10 +1043,21 @@
     const words = $('genre').value.trim();
     if (!words) return say('Type a genre first.');
     say(`Opening ${words}.`);
-    location.assign(`/style/${encodeURIComponent(words)}`);
+    location.assign(stylePath(words));
   };
   $('create-go').onclick = createSong;
   $('create-show').onclick = () => { wantsSuno = true; refresh(); };
+
+  // Suno's list of genres leads to pages of short samples; go to the full songs instead.
+  document.addEventListener('click', (e) => {
+    const link = location.pathname === '/music-library/genres' && e.target.closest?.('a[href^="/music-library/genres/"]');
+    if (!link) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    location.assign(stylePath(genreName(text(link))));
+  }, true);
+  // The framed player's changes are not visible to the observer below, so look regularly.
+  setInterval(() => { if (document.body.querySelector('iframe[src^="/embed/"]')) refresh(); }, 1000);
 
   // Suno's pop-up sheets close or shift when anything outside them is touched, so touches
   // and keys used on the player never reach Suno. Buttons are pressed from here instead.
