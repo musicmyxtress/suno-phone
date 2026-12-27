@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Suno simple player
 // @description  A plain, VoiceOver-friendly player on top of suno.com: one song at a time.
-// @version      0.8.0
+// @version      0.9.0
 // @match        https://suno.com/*
 // @run-at       document-idle
 // @inject-into  content
@@ -28,7 +28,7 @@
 (() => {
   'use strict';
   if (document.getElementById('simple-player')) return;
-  const VERSION = '0.8.0';
+  const VERSION = '0.9.0';
 
   // ---- Finding songs on Suno's page ----
 
@@ -71,6 +71,7 @@
         comments: card.querySelector('a[href*="show_comments"]'),
         remix: card.querySelector('button[aria-label="Remix"],button[aria-label^="Remix "]'),
         more: card.querySelector('button[aria-label^="More options"]'),
+        styles: [...card.querySelectorAll('a[href^="/style/"]')].filter((a) => text(a)).map((a) => ({ name: text(a), href: a.getAttribute('href') })),
       });
     }
     // Home has no Like beside its songs, but Suno's playback bar has one for the loaded song.
@@ -155,7 +156,8 @@
       !b.closest('li') && /^(show|load|view) more/i.test(text(b)) && list.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
   }
 
-  const isPlaying = (song) => /^(Playbar: )?Pause\b/.test(label(song?.play));
+  // Most pages rename Play to Pause; the public genre pages mark it as pressed instead.
+  const isPlaying = (song) => /^(Playbar: )?Pause\b/.test(label(song?.play)) || song?.play?.getAttribute('aria-pressed') === 'true';
   const isLiked = (song) => song?.like?.getAttribute('aria-pressed') === 'true';
   const describe = (song) => song.title + (song.artist ? `, by ${song.artist}` : '');
   // A list's heading or its "See all" link leads to the full list.
@@ -180,6 +182,7 @@
       input[type=range] { padding: 0; accent-color: #ffd54a; } h2 { margin: 12px 0 0; }
       #create-lyrics { min-height: 220px; }
       textarea { width: 100%; min-height: 110px; padding: 12px; border: 2px solid #8a8a99; border-radius: 12px; background: #24242c; color: #fff; }
+      #style-links:empty { display: none; } #style-links, form { display: flex; flex-direction: column; gap: 12px; }
       h3 { margin: 12px 0 0; } #comment-list { display: flex; flex-direction: column; gap: 8px; }
       h1 { font-size: 26px; margin: 0; } p { margin: 0; font-weight: 400; }
       button, a { display: block; width: 100%; min-height: 60px; padding: 14px; border: 2px solid #8a8a99; border-radius: 12px;
@@ -209,10 +212,17 @@
       <button id="more">More options</button>
       <a id="comments"></a>
       <a id="full-list"></a>
+      <div id="style-links"></div>
+      <form id="genre-form">
+        <label for="genre">Find a genre or style</label>
+        <input id="genre" type="text" autocomplete="off" autocapitalize="none" enterkeyhint="go">
+        <button id="genre-go" type="submit">Go to genre</button>
+      </form>
       <p id="status" role="status"></p>
       <nav aria-label="Suno pages">
         <a href="/explore">Explore</a>
         <a href="/discover">Home</a>
+        <a href="/music-library/genres">All genres</a>
         <a href="/create">Create</a>
         <a href="/me">Library</a>
       </nav>
@@ -408,6 +418,17 @@
       setText($('comments'), count ? `Comments, ${count}` : 'Comments');
     }
 
+    const styleKey = current.styles.map((x) => x.href).join('|');
+    const styleBox = $('style-links');
+    if ((styleBox.dataset.key || '') !== styleKey) {
+      styleBox.dataset.key = styleKey;
+      styleBox.replaceChildren(...current.styles.map(({ name, href }) => {
+        const link = document.createElement('a');
+        link.href = href;
+        link.textContent = `More like this: ${name}`;
+        return link;
+      }));
+    }
     const fullList = fullListLink(current.list);
     const fullPath = fullList && new URL(fullList.href).pathname;
     $('full-list').hidden = !fullList || fullPath === location.pathname;
@@ -1002,6 +1023,14 @@
       else say(`${title} is unavailable.`);
     };
   }
+  // Pressing Go on the phone's keyboard presses this button too.
+  $('genre-form').onsubmit = (e) => e.preventDefault();
+  $('genre-go').onclick = () => {
+    const words = $('genre').value.trim();
+    if (!words) return say('Type a genre first.');
+    say(`Opening ${words}.`);
+    location.assign(`/style/${encodeURIComponent(words)}`);
+  };
   $('create-go').onclick = createSong;
   $('create-show').onclick = () => { wantsSuno = true; refresh(); };
 

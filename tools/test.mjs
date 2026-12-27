@@ -40,7 +40,7 @@ for (const device of ['iPhone 15', 'Desktop Chrome']) for (const [name, url] of 
     // What a screen reader is offered: only our controls should be left.
     const tree = await page.locator('html').ariaSnapshot();
     const buttons = tree.split('\n').filter((l) => /- (button|link)/.test(l));
-    check('only our controls are readable', buttons.length <= 16, `${buttons.length}\n${buttons.join('\n')}`);
+    check('only our controls are readable', buttons.length <= 22, `${buttons.length}\n${buttons.join('\n')}`);
     if (s.popup) { s = await press('popup-close', 2000); check('pop-up closes', !s.popup, s.status); }
     const first = s.title;
     s = await press('next'); check('next moves', s.title !== first, `${s.title} | said: ${s.status}`);
